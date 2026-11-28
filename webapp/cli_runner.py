@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 
+from . import spawn as spawn_module
 from .models import ResearchError
 
 PROVIDER_TITLES = {"codex": "Codex", "claude": "Claude", "opencode": "OpenCode",
@@ -77,6 +78,18 @@ def chat_command(provider: str, settings, session_id: str | None, prompt: str,
     if settings.claudeModel:
         args += ["--model", settings.claudeModel]
     return Command(settings.claudePath, args, input=prompt)
+
+
+def resume_arguments(provider: str, session_id: str) -> list[str]:
+    """CLI.resumeArguments: the arguments that reopen a provider conversation
+    interactively in a terminal."""
+    if provider == "codex":
+        return ["resume", session_id]
+    if provider == "antigravity":
+        return ["--conversation", session_id]
+    if provider == "opencode":
+        return ["--session", session_id]
+    return ["--resume", session_id]
 
 
 def mcp_discovery(executable: str) -> Command:
@@ -332,7 +345,8 @@ def platform_launch(command: Command, directory: str, environment: dict) -> subp
     if os.name == "nt":
         if executable.lower().endswith((".cmd", ".bat")):
             args = ["cmd", "/c"] + args
-        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
+        creationflags = spawn_module.quiet_flags(
+            subprocess.CREATE_NEW_PROCESS_GROUP)
     return subprocess.Popen(
         args, cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, env=environment, creationflags=creationflags,
@@ -361,7 +375,8 @@ class ProcessRunner:
         try:
             if os.name == "nt":
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)],
-                               capture_output=True, timeout=10)
+                               capture_output=True, timeout=10,
+                               creationflags=spawn_module.NO_WINDOW)
             else:
                 import signal
                 try:

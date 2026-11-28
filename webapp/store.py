@@ -16,8 +16,11 @@ from pathlib import Path
 from . import builtin as builtin_module
 from . import catalog as catalog_module
 from . import cli_runner
+from . import cloud as cloud_module
 from . import dashboard as dashboard_module
 from . import kernel as kernel_module
+from . import lean as lean_module
+from . import spawn as spawn_module
 from . import workspace as workspace_module
 from .models import (ChatMessage, ResearchError, ResearchProject,
                      ResearchSession, SavedState, Settings, dump_swift_json,
@@ -86,6 +89,8 @@ class Store:
         self._shared_groups: dict[str, dict] = {}
         self.auth: dict[str, str] = {}
         self._dashboard_cache: dict[str, tuple[float, dict]] = {}
+        self.cloud: cloud_module.CloudStore | None = None
+        self.lean: lean_module.LeanStore | None = None
         self._port = 8765
         self._access = "local"
         self.started_at = time.time()
@@ -114,6 +119,8 @@ class Store:
                 self._policy = resource.read_text(encoding="utf-8") if resource.is_file() else ""
             self._load_builtin_drafts(root)
             self._load_mcp_selection(root)
+            self.cloud = cloud_module.CloudStore(self.workspace_root)
+            self.lean = lean_module.LeanStore(self.workspace_root, self.resources_dir)
             if not self.state.projects:
                 self.state.projects = [b.project for b in self.builtins]
                 self.state.selected_project_id = (self.state.projects[0].id
@@ -143,6 +150,8 @@ class Store:
             ids = list(self._runners.keys())
         for session_id in ids:
             self.stop(session_id)
+        if self.lean is not None:
+            self.lean.shutdown()
 
     # ---------- helpers ----------
 
@@ -802,8 +811,12 @@ class Store:
         happens on the device that serves this dashboard."""
         try:
             if os.name == "nt":
+                # The transient cmd wrapper stays hidden; `start` still opens
+                # the script's own visible terminal window, which is the
+                # point here.
                 subprocess.Popen(["cmd", "/c", "start", "", str(script)],
-                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+                                 | spawn_module.NO_WINDOW)
                 return {"spawned": True, "script": str(script),
                         "note": ("A terminal window opened on the device that serves this "
                                  "dashboard. Complete the sign-in there, then refresh the "
@@ -857,6 +870,68 @@ class Store:
                             " store them.'\n"
                             f"cd -- '{self.workspace_root}' || exit 1\n"
                             f"'{command.executable}' {args}\n", encoding="utf-8")
+            try:
+                file.chmod(0o700)
+            except OSError:
+                pass
+        return file
+
+    def continue_in_terminal(self, session_id: str) -> Path:
+        """A terminal launcher that reopens the chat's provider conversation
+        interactively on the host, mirroring the native openTerminal."""
+        with self._lock:
+            session = self._session(session_id)
+            if session is None:
+                raise ResearchError("Start a chat first to open its CLI session in Terminal.")
+            provider = session.provider
+            provider_session = session.provider_session_id
+            directory = session.working_directory
+            settings = copy.copy(self.settings)
+            busy = session_id in self._runners
+            shared_running = any(sid in self._runners
+                                 for group in self._shared_groups.values()
+                                 if group.get("projectID") == session.project_id
+                                 for sid in group.get("sessionIDs", []))
+        if not provider_session or not directory:
+            raise ResearchError("Start a chat first to open its CLI session in Terminal.")
+        if busy:
+            raise ResearchError("Stop the running research before continuing it in Terminal.")
+        if shared_running:
+            raise ResearchError("Stop the shared-context group before continuing one of "
+                                "its sessions in Terminal.")
+        executable = {"codex": settings.codexPath, "claude": settings.claudePath,
+                      "opencode": settings.opencodePath,
+                      "antigravity": settings.antigravityPath}[provider]
+        if not workspace_module.executable_check(executable):
+            raise ResearchError(
+                cli_runner.PROVIDER_TITLES[provider]
+                + " CLI is not installed at the configured path. Open Connections to locate it "
+                  "or view installation instructions.")
+        folder = workspace_module.directory(self.workspace_root, "terminal")
+        import uuid as uuid_module
+        name = "continue-" + provider + "-" + str(uuid_module.uuid4()).upper()
+        arguments = cli_runner.resume_arguments(provider, provider_session)
+        if os.name == "nt":
+            file = folder / (name + ".cmd")
+            args = " ".join('"' + a + '"' for a in arguments)
+            file.write_text("@echo off\r\n"
+                            "echo Continuing this chat in "
+                            + cli_runner.PROVIDER_TITLES[provider] + " with the official CLI.\r\n"
+                            "echo The conversation stays with the CLI; this window does not copy"
+                            " or store it.\r\n"
+                            f'cd /d "{directory}"\r\n'
+                            f'"{executable}" {args}\r\n', encoding="utf-8")
+        else:
+            file = folder / (name + ".command")
+            args = " ".join("'" + a.replace("'", "'\\''") + "'" for a in arguments)
+            file.write_text("#!/bin/zsh\n"
+                            "echo 'Continuing this chat in "
+                            + cli_runner.PROVIDER_TITLES[provider] + " with the official CLI.'\n"
+                            "echo 'The conversation stays with the CLI; this window does not copy"
+                            " or store it.'\n"
+                            f"cd -- '{directory.replace(chr(39), chr(39)+chr(92)+chr(39)+chr(39))}'"
+                            " || exit 1\n"
+                            f"'{executable}' {args}\n", encoding="utf-8")
             try:
                 file.chmod(0o700)
             except OSError:
@@ -1418,6 +1493,136 @@ class Store:
                     f"{result.code}. " + result.stderr)
         finally:
             threading.Thread(target=self.refresh_auth, daemon=True).start()
+
+    # ---------- cloud + lean (native Cloud / Lean server tabs) ----------
+
+    def _cloud(self) -> cloud_module.CloudStore:
+        if self.cloud is None:
+            raise ResearchError("Load a workspace before using cloud settings.")
+        return self.cloud
+
+    def _lean(self) -> lean_module.LeanStore:
+        if self.lean is None:
+            raise ResearchError("Load a workspace before using the Lean server.")
+        return self.lean
+
+    def cloud_status(self) -> dict:
+        return self._cloud().view()
+
+    def cloud_set_provider(self, provider: str) -> dict:
+        return self._cloud().set_provider(provider)
+
+    def cloud_set_run_target(self, target: str) -> dict:
+        return self._cloud().set_run_target(target)
+
+    def cloud_save_key(self, provider: str, key: str) -> dict:
+        return self._cloud().save_key(provider, key)
+
+    def cloud_remove_key(self, provider: str) -> dict:
+        return self._cloud().remove_key(provider)
+
+    def cloud_connect(self, provider: str) -> dict:
+        return self._cloud().connect(provider)
+
+    def cloud_stop(self, provider: str) -> dict:
+        return self._cloud().stop_owned(provider)
+
+    def codex_device_login_script(self) -> Path:
+        """A visible-terminal launcher for `codex login --device-auth`.
+
+        Native parity: the separate cloud Codex device login. This edition
+        runs it on the device that serves the dashboard, never inside a
+        sandbox, and never uploads account files."""
+        with self._lock:
+            settings = copy.copy(self.settings)
+        executable = settings.codexPath or "codex"
+        if not workspace_module.executable_check(executable):
+            raise ResearchError("The Codex CLI is not installed at the configured path. "
+                                "Open Connections to locate it or view installation instructions.")
+        folder = workspace_module.directory(self.workspace_root, "terminal")
+        name = "cloud-codex-login-" + str(uuid.uuid4()).upper()
+        if os.name == "nt":
+            file = folder / (name + ".cmd")
+            file.write_text("@echo off\r\n"
+                            "echo Cloud Codex device sign-in with the official CLI.\r\n"
+                            "echo Credentials stay with the CLI; this window does not copy"
+                            " or store them.\r\n"
+                            f"cd /d {self.workspace_root}\r\n"
+                            f'"{executable}" login --device-auth\r\n', encoding="utf-8")
+        else:
+            file = folder / (name + ".command")
+            file.write_text("#!/bin/zsh\n"
+                            "echo 'Cloud Codex device sign-in with the official CLI.'\n"
+                            "echo 'Credentials stay with the CLI; this window does not copy or"
+                            " store them.'\n"
+                            f"cd -- '{self.workspace_root}' || exit 1\n"
+                            f"'{executable}' login --device-auth\n", encoding="utf-8")
+            try:
+                file.chmod(0o700)
+            except OSError:
+                pass
+        return file
+
+    def open_workspace_folder(self) -> None:
+        root = Path(self.workspace_root)
+        if not root.is_dir():
+            raise ResearchError("The workspace folder does not exist yet.")
+        if os.name == "nt":
+            os.startfile(str(root))  # noqa: S606 — opens Explorer on the host
+        elif os.uname().sysname == "Darwin":
+            subprocess.Popen(["open", str(root)])
+        else:
+            subprocess.Popen(["xdg-open", str(root)])
+
+    def open_project_folder(self, session_id: str | None = None,
+                            project_id: str | None = None) -> dict:
+        """Mirror AppStore.revealProject: open the selected chat's checkout,
+        else the project's local checkout, in the host's folder view."""
+        with self._lock:
+            session = self._session(session_id or self.state.selected_session_id or "")
+            project = self._project(session.project_id if session is not None
+                                    else project_id or self.state.selected_project_id or "")
+            if project is None:
+                raise ResearchError("Select a project first.")
+            target = ((session.working_directory if session is not None else None)
+                      or project.local_path)
+        if not target:
+            raise ResearchError("Start a chat or add a local checkout first; "
+                                "there is no project folder to show yet.")
+        folder = Path(target)
+        if not folder.is_dir():
+            raise ResearchError("The checkout folder " + target + " does not exist.")
+        if os.name == "nt":
+            os.startfile(str(folder))  # noqa: S606 — opens Explorer on the host
+        elif os.uname().sysname == "Darwin":
+            subprocess.Popen(["open", str(folder)])
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])
+        return {"ok": True, "path": str(folder)}
+
+    def lean_view(self) -> dict:
+        return self._lean().view()
+
+    def lean_save(self, updates: dict) -> dict:
+        return self._lean().save_updates(updates)
+
+    def lean_start(self) -> dict:
+        return self._lean().start()
+
+    def lean_stop(self) -> dict:
+        return self._lean().stop()
+
+    def lean_share(self) -> dict:
+        return self._lean().share()
+
+    def lean_stop_sharing(self) -> dict:
+        return self._lean().stop_sharing()
+
+    def lean_token(self) -> str:
+        return self._lean().token_text()
+
+    def lean_open_logs(self) -> None:
+        self._lean().open_folder()
 
     # ---------- dashboard ----------
 
