@@ -29,13 +29,13 @@ class SpawnTests(unittest.TestCase):
             self.assertEqual(spawn.NO_WINDOW, 0)
 
     def test_quiet_flags_include_the_extras_on_windows(self):
+        if os.name != "nt":
+            self.assertEqual(spawn.quiet_flags(1), 0)
+            return
         extra = subprocess.CREATE_NEW_PROCESS_GROUP
         flags = spawn.quiet_flags(extra)
-        if os.name == "nt":
-            self.assertTrue(flags & spawn.NO_WINDOW)
-            self.assertTrue(flags & extra)
-        else:
-            self.assertEqual(flags, 0)
+        self.assertTrue(flags & spawn.NO_WINDOW)
+        self.assertTrue(flags & extra)
 
     def test_platform_launch_suppresses_the_console(self):
         captured = []
@@ -55,11 +55,15 @@ class SpawnTests(unittest.TestCase):
         finally:
             subprocess.Popen = original
         self.assertIs(process, captured[0])
-        self.assertEqual(captured[0].args,
-                         ["cmd", "/c", str(Path("C:\\") / "fake" / "claude.cmd"),
-                          "mcp", "list"])
         if os.name == "nt":
+            self.assertEqual(captured[0].args,
+                             ["cmd", "/c", str(Path("C:\\") / "fake" / "claude.cmd"),
+                              "mcp", "list"])
             self.assertTrue(captured[0].kwargs["creationflags"] & spawn.NO_WINDOW)
+        else:
+            self.assertEqual(captured[0].args,
+                             [str(Path("C:\\") / "fake" / "claude.cmd"), "mcp", "list"])
+            self.assertEqual(captured[0].kwargs["creationflags"], 0)
 
     def test_plain_subprocess_run_sites_carry_the_flag(self):
         # The curl fallback in transport is the only run() that pipes network
@@ -98,6 +102,47 @@ class ShortcutChoiceTests(unittest.TestCase):
             self.assertEqual(data["access"], "lan")
             self.assertEqual((data["shortcutChoiceMade"], data["desktopShortcut"]),
                              (True, True))
+
+    @unittest.skipUnless(os.name == "nt", "Windows shortcut creation")
+    def test_install_shortcut_passes_paths_through_the_environment(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp:
+            desktop = Path(tmp) / "O'Brien desktop"
+            desktop.mkdir()
+            exe = Path(tmp) / "O'Brien" / "AutoResearch.exe"
+            exe.parent.mkdir()
+            exe.write_bytes(b"")
+            target = desktop / launcher.SHORTCUT_NAME
+            captured = {}
+
+            class Result:
+                returncode = 0
+
+            def fake_run(args, **kwargs):
+                captured["args"] = args
+                captured["kwargs"] = kwargs
+                target.write_bytes(b"")
+                return Result()
+
+            original_run = launcher.subprocess.run
+            original_desktop = launcher.desktop_dir
+            launcher.subprocess.run = fake_run
+            launcher.desktop_dir = lambda: desktop
+            try:
+                created = launcher.install_desktop_shortcut(str(exe))
+            finally:
+                launcher.subprocess.run = original_run
+                launcher.desktop_dir = original_desktop
+
+            self.assertTrue(created)
+            script = captured["args"][-1]
+            self.assertNotIn("O'Brien", script)
+            self.assertIn("$env:AUTORESEARCH_SHORTCUT_TARGET", script)
+            self.assertEqual(captured["kwargs"]["env"]["AUTORESEARCH_SHORTCUT_TARGET"],
+                             str(target))
+            self.assertEqual(captured["kwargs"]["env"]["AUTORESEARCH_SHORTCUT_EXE"],
+                             str(exe.resolve()))
+            self.assertEqual(captured["kwargs"]["env"]["AUTORESEARCH_SHORTCUT_WORKDIR"],
+                             str(exe.resolve().parent))
 
     @unittest.skipUnless(os.name == "nt", "Windows desktop")
     def test_desktop_dir_exists(self):

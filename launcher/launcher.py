@@ -335,21 +335,32 @@ def ask_desktop_shortcut() -> bool:
 
 
 def install_desktop_shortcut(exe_path: str) -> bool:
-    """Create the desktop shortcut via the WScript.Shell COM object."""
+    """Create the desktop shortcut via the WScript.Shell COM object.
+
+    Paths travel through the environment instead of being interpolated into
+    the PowerShell command, so a user name or folder containing a single
+    quote (``C:\\Users\\O'Brien``) cannot break the script.
+    """
     target = desktop_dir() / SHORTCUT_NAME
     exe = str(Path(exe_path).resolve())
     parent = str(Path(exe).parent)
     script = ("$shell = New-Object -ComObject WScript.Shell;"
-              f"$shortcut = $shell.CreateShortcut('{target}');"
-              f"$shortcut.TargetPath = '{exe}';"
-              f"$shortcut.WorkingDirectory = '{parent}';"
-              f"$shortcut.IconLocation = '{exe},0';"
+              "$shortcut = $shell.CreateShortcut($env:AUTORESEARCH_SHORTCUT_TARGET);"
+              "$shortcut.TargetPath = $env:AUTORESEARCH_SHORTCUT_EXE;"
+              "$shortcut.WorkingDirectory = $env:AUTORESEARCH_SHORTCUT_WORKDIR;"
+              "$shortcut.IconLocation = $env:AUTORESEARCH_SHORTCUT_EXE + ',0';"
               "$shortcut.Save()")
+    environment = dict(os.environ)
+    environment.update({
+        "AUTORESEARCH_SHORTCUT_TARGET": str(target),
+        "AUTORESEARCH_SHORTCUT_EXE": exe,
+        "AUTORESEARCH_SHORTCUT_WORKDIR": parent,
+    })
     try:
         completed = subprocess.run(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
              "-Command", script], capture_output=True, timeout=30,
-            creationflags=subprocess.CREATE_NO_WINDOW)
+            creationflags=subprocess.CREATE_NO_WINDOW, env=environment)
         return completed.returncode == 0 and target.is_file()
     except (OSError, subprocess.SubprocessError):
         return False
