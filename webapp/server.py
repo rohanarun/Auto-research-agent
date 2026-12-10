@@ -119,13 +119,16 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 return self._json(200, {**store.settings.to_json(),
                                         "detectedPaths": detect_cli_paths(),
-                                        "auth": dict(store.auth)})
+                                        "auth": dict(store.auth),
+                                        "usage": store.usage_snapshot()})
             if path == "/api/logs":
                 session_id = params.get("sessionID", "")
                 return self._json(200, {"sessionID": session_id, "log": store.logs(session_id)})
             if path == "/api/auth/status":
                 store.refresh_auth()
-                return self._json(200, {"auth": dict(store.auth)})
+                return self._json(200, {"auth": dict(store.auth), "usage": store.usage_snapshot()})
+            if path == "/api/usage":
+                return self._json(200, {"usage": store.refresh_usage()})
             if path == "/api/policy":
                 return self._json(200, {"text": store.policy_text()})
             if path == "/api/instructions":

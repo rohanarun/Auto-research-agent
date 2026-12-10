@@ -56,6 +56,46 @@ struct ConnectionsView: View {
             }
         )
     }
+    @ViewBuilder
+    private func usageView(_ snapshot: ProviderUsageSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let expiring = snapshot.expiringMessage() {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles").font(.system(size: 11)).foregroundStyle(Color.orange)
+                    Text("Unused tokens expiring soon: \(expiring)").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.orange)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+            }
+            if !snapshot.windows.isEmpty {
+                ForEach(snapshot.windows) { window in
+                    let rem = window.remainingPercent()
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(window.label).font(.system(size: 11, weight: .medium))
+                            Spacer()
+                            Text("\(Int(rem.rounded()))% remaining" + (window.formattedReset().map { " · \($0)" } ?? ""))
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.primary.opacity(0.08))
+                                Capsule().fill(window.isExpiringWithUnusedQuota() ? Color.orange : (rem > 20 ? Color.green : Color.red))
+                                    .frame(width: max(0, geo.size.width * CGFloat(rem / 100.0)))
+                            }
+                        }.frame(height: 5)
+                    }
+                }
+            } else {
+                Text(snapshot.summary()).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            if !snapshot.source.isEmpty {
+                Text(snapshot.source).font(.system(size: 10)).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.top, 2)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack { Text("Your research workspace").font(.system(size: 23, weight: .semibold)); Spacer(); Button("Done") { store.saveSettings() }.keyboardShortcut(.defaultAction).disabled(store.hasActiveRuns) }
@@ -66,10 +106,21 @@ struct ConnectionsView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Image(systemName: "terminal").font(.system(size: 21))
-                            VStack(alignment: .leading, spacing: 4) { Text(provider.title).font(.system(size: 16, weight: .semibold)); Text(store.auth[provider] ?? "Checking…").font(.system(size: 11)).foregroundStyle(.secondary) }
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(provider.title).font(.system(size: 16, weight: .semibold))
+                                    if let plan = store.usage[provider]?.planType {
+                                        Text(plan).font(.system(size: 10, weight: .medium)).padding(.horizontal, 6).padding(.vertical, 2).background(Color.accentColor.opacity(0.14), in: Capsule())
+                                    }
+                                }
+                                Text(store.auth[provider] ?? "Checking…").font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
                             Spacer()
                             Button("Sign in") { store.login(provider) }.disabled(store.loginProvider != nil)
                             Link("Install CLI", destination: installURL(provider))
+                        }
+                        if let snapshot = store.usage[provider] {
+                            usageView(snapshot)
                         }
                         TextField("CLI executable path", text: pathBinding(provider)).textFieldStyle(.roundedBorder)
                         HStack {
@@ -87,7 +138,7 @@ struct ConnectionsView: View {
                     }.padding(18).background(Color.gray.opacity(0.06), in: RoundedRectangle(cornerRadius: 14)).disabled(store.hasActiveRuns)
                 } } }
                 Text("Sign-in uses the official CLI and your browser. Credentials stay with each CLI; this app does not copy or store them. Permission errors remain visible in chat.").font(.system(size: 12)).foregroundStyle(.secondary)
-                Button("Refresh connection status") { Task { await store.refreshAuth() } }
+                Button("Refresh connection & token status") { Task { await store.refreshAuth() } }
                 if let provider = store.loginProvider {
                     Divider()
                     HStack { Text("\(provider.title) login").font(.headline); Spacer(); Button("Close login") { store.cancelLogin() } }
@@ -169,6 +220,46 @@ struct AddProjectView: View {
     @ObservedObject var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @State private var repository = ""
+    @ViewBuilder
+    private func usageView(_ snapshot: ProviderUsageSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let expiring = snapshot.expiringMessage() {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles").font(.system(size: 11)).foregroundStyle(Color.orange)
+                    Text("Unused tokens expiring soon: \(expiring)").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.orange)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+            }
+            if !snapshot.windows.isEmpty {
+                ForEach(snapshot.windows) { window in
+                    let rem = window.remainingPercent()
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(window.label).font(.system(size: 11, weight: .medium))
+                            Spacer()
+                            Text("\(Int(rem.rounded()))% remaining" + (window.formattedReset().map { " · \($0)" } ?? ""))
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.primary.opacity(0.08))
+                                Capsule().fill(window.isExpiringWithUnusedQuota() ? Color.orange : (rem > 20 ? Color.green : Color.red))
+                                    .frame(width: max(0, geo.size.width * CGFloat(rem / 100.0)))
+                            }
+                        }.frame(height: 5)
+                    }
+                }
+            } else {
+                Text(snapshot.summary()).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            if !snapshot.source.isEmpty {
+                Text(snapshot.source).font(.system(size: 10)).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.top, 2)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Make room for a new idea.").font(.system(size: 24, weight: .semibold))

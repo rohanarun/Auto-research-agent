@@ -194,6 +194,7 @@ public enum CLIEvent: Equatable {
     case session(String)
     case message(id: String, role: String, text: String)
     case failure(String)
+    case usage(ProviderUsageSnapshot)
     case completed
 }
 
@@ -214,7 +215,23 @@ public enum EventDecoder {
         let type = object["type"] as? String ?? object["event"] as? String ?? ""
         if provider == .codex {
             if type == "thread.started", let id = object["thread_id"] as? String { return [.session(id)] }
-            if type == "turn.completed" { return [.completed] }
+            if type == "turn.completed" {
+                var events: [CLIEvent] = []
+                if let rateLimits = object["rate_limits"] as? [String: Any],
+                   let snap = ProviderUsageDetector.parseCodexRateLimits(rateLimits, observedAt: Date(), source: "Codex live stream") {
+                    events.append(.usage(snap))
+                }
+                events.append(.completed)
+                return events
+            }
+            if type == "token_count" || (object["payload"] as? [String: Any])?["type"] as? String == "token_count" {
+                let payload = (object["payload"] as? [String: Any]) ?? object
+                if let rateLimits = payload["rate_limits"] as? [String: Any],
+                   let snap = ProviderUsageDetector.parseCodexRateLimits(rateLimits, observedAt: Date(), source: "Codex live stream") {
+                    return [.usage(snap)]
+                }
+                return []
+            }
             if type == "error" {
                 let error = object["error"] as? [String: Any]
                 return [.message(id: "provider-diagnostic", role: "tool",
@@ -259,6 +276,10 @@ public enum EventDecoder {
                 let text = block["content"] as? String ?? String(describing: block["content"] ?? "")
                 events.append(.message(id: "result-\(block["tool_use_id"] as? String ?? UUID().uuidString)", role: "tool", text: text))
             }
+        }
+        if type == "rate_limit_event",
+           let snap = ProviderUsageDetector.parseClaudeRateLimitEvent(object, observedAt: Date(), source: "Claude live stream") {
+            events.append(.usage(snap))
         }
         if type == "result" {
             if object["is_error"] as? Bool == true { events.append(.failure((object["errors"] as? [String])?.joined(separator: "\n") ?? object["result"] as? String ?? "Claude reported a failed turn.")) }
