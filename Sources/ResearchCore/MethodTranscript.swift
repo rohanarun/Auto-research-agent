@@ -42,6 +42,8 @@ public enum MethodTranscript {
                 return MethodTranscriptMessage(key: fallback, role: "error", text: text, speaker: label)
             case .session:
                 return MethodTranscriptMessage(key: fallback, role: "status", text: "Worker connected.", speaker: label)
+            case .usage:
+                return nil
             }
         }
     }

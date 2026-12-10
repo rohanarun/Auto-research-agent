@@ -27,6 +27,7 @@ import ResearchCore
     @Published var showSettings = false
     @Published var showAddProject = false
     @Published var auth: [Provider: String] = [:]
+    @Published var usage: [Provider: ProviderUsageSnapshot] = [:]
     @Published var loginProvider: Provider?
     @Published var loginOutput = ""
     @Published var policy: String = ""
@@ -109,6 +110,10 @@ import ResearchCore
         policy = (try? String(contentsOf: URL(fileURLWithPath: settings.workspaceRoot).appendingPathComponent("research-policy.md"), encoding: .utf8))
             ?? (try? String(contentsOf: resourceDirectory.appendingPathComponent("ResearchPolicy.md"), encoding: .utf8)) ?? ""
         if let data = try? Data(contentsOf: URL(fileURLWithPath: settings.workspaceRoot).appendingPathComponent("mcp-selection.json")), let names = try? JSONDecoder().decode([String].self, from: data) { enabledMCPServers = Set(names) }
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: settings.workspaceRoot).appendingPathComponent("provider-usage.json")),
+           let cached = try? JSONDecoder().decode([Provider: ProviderUsageSnapshot].self, from: data) {
+            usage = cached
+        }
         do {
             _ = try Workspace.directory(settings.workspaceRoot, "sessions")
             let stateURL = URL(fileURLWithPath: settings.workspaceRoot).appendingPathComponent("state.json")
@@ -509,6 +514,7 @@ import ResearchCore
                 else { state(id, "Needs attention"); append(id, role: "error", text: error.localizedDescription) }
             }
             runners.removeValue(forKey: id); activePaths.removeValue(forKey: id); persist()
+            refreshUsage()
             let finishedSession = sessions.first(where: { $0.id == id })
             if let agent = finishedSession?.sharedAgent, !agent.isIndependent, finishedSession?.state == "Needs attention" {
                 sharedCycles[project.id]?.stop(failure: "An agent needs attention. Review its chat before starting another group.")
@@ -538,6 +544,7 @@ import ResearchCore
             case .session(let value): sessions[i].providerSessionID = value
             case .completed: completed.insert(id); failed.remove(id)
             case .failure(let text): failed.insert(id); completed.remove(id); append(id, role: "error", text: text)
+            case .usage(let snapshot): recordUsage(snapshot)
             case let .message(key, role, text):
                 if let messageID = eventMessages[id]?[key], let index = sessions[i].messages.firstIndex(where: { $0.id == messageID }) { sessions[i].messages[index].text = text }
                 else { let message = ChatMessage(role: role, text: text); sessions[i].messages.append(message); eventMessages[id, default: [:]][key] = message.id }
@@ -574,6 +581,30 @@ import ResearchCore
                     auth[provider] = result.code == 0 && CLI.opencodeSignedIn(result.stdout) ? "Connected" : "Sign in required"
                 } else { auth[provider] = result.code == 0 ? "Connected" : "Sign in required" }
             } catch { auth[provider] = "Unavailable" }
+        }
+        refreshUsage()
+    }
+    func refreshUsage() {
+        let cached = usage
+        let workspaceRoot = settings.workspaceRoot
+        let hasWorkspace = !needsWorkspace && !workspaceRoot.isEmpty
+        Task.detached(priority: .utility) {
+            let detected = ProviderUsageDetector.detectAll(cached: cached)
+            await MainActor.run {
+                self.usage = detected
+                if hasWorkspace {
+                    let url = URL(fileURLWithPath: workspaceRoot).appendingPathComponent("provider-usage.json")
+                    try? Workspace.write(detected, to: url)
+                }
+            }
+        }
+    }
+    func recordUsage(_ snapshot: ProviderUsageSnapshot) {
+        let merged = ProviderUsageDetector.merge(primary: snapshot, fallback: usage[snapshot.provider]) ?? snapshot
+        usage[snapshot.provider] = merged
+        if !needsWorkspace, !settings.workspaceRoot.isEmpty {
+            let url = URL(fileURLWithPath: settings.workspaceRoot).appendingPathComponent("provider-usage.json")
+            try? Workspace.write(usage, to: url)
         }
     }
     func refreshMCPServers() async {

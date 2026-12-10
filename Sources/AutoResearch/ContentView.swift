@@ -91,8 +91,25 @@ struct ContentView: View {
                     if store.visibleProjects.isEmpty { Text("No matching projects").font(.system(size: 12)).foregroundStyle(muted).padding() }
                 }.padding(.horizontal, 12)
             }
-            VStack(alignment: .leading, spacing: 13) {
+            VStack(alignment: .leading, spacing: 11) {
                 Text(store.catalogStatus).font(.system(size: 10)).foregroundStyle(muted)
+                if let snapshot = store.usage[store.provider],
+                   !snapshot.windows.isEmpty || snapshot.recentTokens7d != nil || snapshot.hasUnlimitedCredits || snapshot.creditsBalance != nil {
+                    Button { store.showSettings = true } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: snapshot.expiringWindow() != nil ? "sparkles" : "gauge.with.dots.needle.67percent")
+                                .font(.system(size: 11))
+                                .foregroundStyle(snapshot.expiringWindow() != nil ? Color.orange : accent)
+                            Text("\(store.provider.title): \(snapshot.summary())")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(snapshot.expiringWindow() != nil ? Color.orange : ink)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 9).padding(.vertical, 6)
+                        .background((snapshot.expiringWindow() != nil ? Color.orange : accent).opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                    }.buttonStyle(.plain).help(snapshot.expiringMessage() ?? "Remaining token quota for \(store.provider.title)")
+                }
                 Button { store.showSettings = true } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "slider.horizontal.3")

@@ -18,6 +18,7 @@ from . import catalog as catalog_module
 from . import cli_runner
 from . import dashboard as dashboard_module
 from . import kernel as kernel_module
+from . import usage as usage_module
 from . import workspace as workspace_module
 from .models import (ChatMessage, ResearchError, ResearchProject,
                      ResearchSession, SavedState, Settings, dump_swift_json,
@@ -85,6 +86,7 @@ class Store:
         self._mcp_error = ""
         self._shared_groups: dict[str, dict] = {}
         self.auth: dict[str, str] = {}
+        self.usage: dict[str, dict] = {}
         self._dashboard_cache: dict[str, tuple[float, dict]] = {}
         self._port = 8765
         self._access = "local"
@@ -114,6 +116,9 @@ class Store:
                 self._policy = resource.read_text(encoding="utf-8") if resource.is_file() else ""
             self._load_builtin_drafts(root)
             self._load_mcp_selection(root)
+            cached_usage = _read_json(root / "provider-usage.json")
+            if isinstance(cached_usage, dict):
+                self.usage = cached_usage
             if not self.state.projects:
                 self.state.projects = [b.project for b in self.builtins]
                 self.state.selected_project_id = (self.state.projects[0].id
@@ -1323,6 +1328,8 @@ class Store:
                     self._failed.add(session_id)
                     self._completed.discard(session_id)
                     self._append_locked(session_id, "error", event["failure"])
+                elif "usage" in event:
+                    self._record_usage_locked(event["usage"])
                 elif "message" in event:
                     key, role, text = event["message"]
                     self._message_locked(session_id, key, role, text)
@@ -1381,7 +1388,38 @@ class Store:
                                            else "Sign in required")
             except Exception:
                 self.auth[provider] = "Unavailable"
+        self.refresh_usage()
+
+    def _record_usage_locked(self, snapshot: dict):
+        provider = snapshot.get("provider")
+        if not provider:
+            return
+        merged = usage_module.merge_snapshots(snapshot, self.usage.get(provider)) or snapshot
+        self.usage[provider] = usage_module.decorate_snapshot(merged)
+        self._persist_usage_locked()
+
+    def _persist_usage_locked(self):
+        if not self.workspace_root:
+            return
+        try:
+            _write_atomic(Path(self.workspace_root) / "provider-usage.json",
+                          json.dumps(self.usage, indent=2, ensure_ascii=False))
+        except OSError:
+            pass
+
+    def refresh_usage(self) -> dict[str, dict]:
+        with self._lock:
+            cached = copy.deepcopy(self.usage)
+        detected = usage_module.detect_all(cached=cached)
+        with self._lock:
+            self.usage = detected
+            self._persist_usage_locked()
         self.bump()
+        return copy.deepcopy(detected)
+
+    def usage_snapshot(self) -> dict[str, dict]:
+        with self._lock:
+            return {k: usage_module.decorate_snapshot(v) for k, v in self.usage.items()}
 
     def save_settings(self, updates: dict):
         with self._lock:
@@ -1467,6 +1505,7 @@ class Store:
                 "provider": state["provider"],
                 "settings": self.settings.to_json(),
                 "auth": dict(self.auth),
+                "usage": {k: usage_module.decorate_snapshot(v) for k, v in self.usage.items()},
                 "runningSessions": [session["id"] for session in state["sessions"]
                                     if session["id"] in self._runners],
                 "server": {

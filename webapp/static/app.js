@@ -184,6 +184,7 @@ var store = {
   selectedSessionID: null,
   provider: localStorage.getItem(PROVIDER_KEY) || 'codex',
   auth: {},
+  usage: {},
   settings: {},
   server: null,
   search: '',
@@ -378,6 +379,7 @@ function applyState(data) {
     store.provider = data.provider; // server default; the local pick is kept on top below
   }
   store.auth = data.auth || store.auth;
+  if (data.usage) store.usage = data.usage;
   store.settings = data.settings || store.settings;
   store.server = data.server || store.server;
 
@@ -742,9 +744,23 @@ function updateSidebarFooter() {
   var server = store.server || {};
   var status = $('#catalogStatus');
   if (status) status.textContent = server.catalogStatus || '';
+  var prov = currentProvider();
+  var pill = $('#usagePill');
+  if (pill) {
+    var snap = store.usage && store.usage[prov];
+    var hasInfo = snap && ((snap.windows && snap.windows.length) || snap.recentTokens7d || snap.hasUnlimitedCredits || snap.creditsBalance);
+    if (hasInfo) {
+      pill.hidden = false;
+      pill.className = 'usage-pill' + (snap.expiringMessage ? ' expiring' : '');
+      pill.title = snap.expiringMessage || ('Remaining token quota for ' + (PROVIDER_TITLES[prov] || prov));
+      pill.textContent = (PROVIDER_TITLES[prov] || prov) + ': ' + (snap.summary || '');
+    } else {
+      pill.hidden = true;
+    }
+  }
   var dot = $('#footerDot');
   if (dot) {
-    dot.className = 'dot dot-6 ' + (isAuthConnected(currentProvider()) ? 'green' : 'orange');
+    dot.className = 'dot dot-6 ' + (isAuthConnected(prov) ? 'green' : 'orange');
   }
 }
 
@@ -2044,7 +2060,11 @@ function buildSettingsBody() {
   if (refreshAuthBtn) refreshAuthBtn.addEventListener('click', function () {
     apiGet('/api/auth/status').then(function (res) {
       store.auth = Object.assign({}, store.auth, (res && res.auth) || {});
-      if (store.settingsDraft) store.settingsDraft.auth = Object.assign({}, store.settingsDraft.auth, store.auth);
+      if (res && res.usage) store.usage = Object.assign({}, store.usage, res.usage);
+      if (store.settingsDraft) {
+        store.settingsDraft.auth = Object.assign({}, store.settingsDraft.auth, store.auth);
+        store.settingsDraft.usage = Object.assign({}, store.settingsDraft.usage, store.usage);
+      }
       updateSettingsSheetAuth();
       toast('Connection status refreshed');
     }).catch(apiFail);
@@ -2101,7 +2121,8 @@ function loadSettingsDraft() {
     var draft = {
       settings: Object.assign({}, store.settings, res.settings || res),
       detectedPaths: res.detectedPaths || {},
-      auth: res.auth || store.auth
+      auth: res.auth || store.auth,
+      usage: res.usage || store.usage
     };
     store.settingsDraft = draft;
     if (sheetEl) fillSettingsValues(draft);
@@ -2165,6 +2186,33 @@ var PERMS = {
   ]
 };
 
+function renderProviderUsageHTML(p) {
+  var snap = (store.settingsDraft && store.settingsDraft.usage && store.settingsDraft.usage[p]) || (store.usage && store.usage[p]);
+  if (!snap) return '';
+  var html = '<div class="provider-usage">';
+  if (snap.expiringMessage) {
+    html += '<div class="usage-expiring">Unused tokens expiring soon: ' + esc(snap.expiringMessage) + '</div>';
+  }
+  if (snap.windows && snap.windows.length) {
+    snap.windows.forEach(function (w) {
+      var rem = Math.max(0, Math.min(100, Number(w.remainingPercent != null ? w.remainingPercent : (100 - (w.usedPercent || 0)))));
+      var fillClass = w.isExpiringWithUnusedQuota ? 'expiring' : (rem > 20 ? 'ok' : 'low');
+      var meta = Math.round(rem) + '% remaining' + (w.formattedReset ? ' · ' + w.formattedReset : '');
+      html += '<div class="usage-window">' +
+        '<div class="usage-window-head"><span>' + esc(w.label || w.id) + '</span><span>' + esc(meta) + '</span></div>' +
+        '<div class="usage-bar"><div class="usage-bar-fill ' + fillClass + '" style="width:' + rem.toFixed(1) + '%"></div></div>' +
+      '</div>';
+    });
+  } else if (snap.summary) {
+    html += '<div class="usage-summary">' + esc(snap.summary) + '</div>';
+  }
+  if (snap.source) {
+    html += '<div class="usage-source">' + esc(snap.source) + '</div>';
+  }
+  html += '</div>';
+  return html;
+}
+
 function providerCardHTML(p) {
   var title = PROVIDER_TITLES[p];
   var perms = PERMS[p];
@@ -2186,6 +2234,7 @@ function providerCardHTML(p) {
       '<button class="p-btn" data-refresh="' + p + '">Refresh account</button>' +
       '<button class="p-btn" data-signin="' + p + '">Sign in</button>' +
     '</div>' +
+    '<div id="pusage-' + p + '">' + renderProviderUsageHTML(p) + '</div>' +
     '<div class="field"><label for="path-' + p + '">CLI executable path</label>' +
       '<input id="path-' + p + '" data-key="' + p + 'Path" placeholder="CLI executable path"></div>' +
     '<div class="field-row">' +
@@ -2230,6 +2279,8 @@ function updateSettingsSheetAuth() {
   PROVIDERS.forEach(function (p) {
     var el = $('#pstat-' + p, sheetEl);
     if (el) el.textContent = (draft && draft.auth && draft.auth[p]) || authStatus(p);
+    var uel = $('#pusage-' + p, sheetEl);
+    if (uel) uel.innerHTML = renderProviderUsageHTML(p);
   });
 }
 
@@ -2245,12 +2296,17 @@ function refreshAccount(provider) {
       } else if (status) {
         store.auth[provider] = status;
         if (!store.settingsDraft) {
-          store.settingsDraft = { settings: Object.assign({}, store.settings), detectedPaths: {}, auth: Object.assign({}, store.auth) };
+          store.settingsDraft = { settings: Object.assign({}, store.settings), detectedPaths: {}, auth: Object.assign({}, store.auth), usage: Object.assign({}, store.usage) };
         }
         store.settingsDraft.auth[provider] = status;
       }
+      if (res.usage && typeof res.usage === 'object') {
+        store.usage = Object.assign({}, store.usage, res.usage);
+        if (store.settingsDraft) store.settingsDraft.usage = Object.assign({}, store.settingsDraft.usage, res.usage);
+      }
     }
     updateSettingsSheetAuth();
+    updateSidebarFooter();
     renderHeader();
     if (status) toast(PROVIDER_TITLES[provider] + ': ' + status);
   }).catch(function (err) { apiFail(err); });
@@ -2621,6 +2677,8 @@ function wireEvents() {
   $('#refreshBtn').addEventListener('click', refreshCatalog);
   $('#addBtn').addEventListener('click', openAddSheet);
   $('#settingsBtn').addEventListener('click', openSettingsSheet);
+  var usagePill = $('#usagePill');
+  if (usagePill) usagePill.addEventListener('click', openSettingsSheet);
 
   $('#sideList').addEventListener('click', function (e) {
     var closed = e.target.closest('#closedMenuBtn');

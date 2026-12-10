@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 
+from . import usage as usage_module
 from .models import ResearchError
 
 PROVIDER_TITLES = {"codex": "Codex", "claude": "Claude", "opencode": "OpenCode",
@@ -158,7 +159,23 @@ def decode(line: str, provider: str) -> list[dict]:
             if isinstance(thread, str):
                 events.append({"session": thread})
         if kind == "turn.completed":
+            if isinstance(object.get("rate_limits"), dict):
+                snap = usage_module.parse_codex_rate_limits(
+                    object["rate_limits"], time.time(), "Codex live stream"
+                )
+                if snap:
+                    events.append({"usage": snap})
             events.append({"completed": True})
+        if kind == "token_count" or (isinstance(object.get("payload"), dict)
+                                     and object["payload"].get("type") == "token_count"):
+            payload = object.get("payload") if isinstance(object.get("payload"), dict) else object
+            if isinstance(payload.get("rate_limits"), dict):
+                snap = usage_module.parse_codex_rate_limits(
+                    payload["rate_limits"], time.time(), "Codex live stream"
+                )
+                if snap:
+                    events.append({"usage": snap})
+            return events
         if kind == "error":
             error = object.get("error") or {}
             text = error.get("message") or object.get("message") or "Codex diagnostic"
@@ -213,6 +230,10 @@ def decode(line: str, provider: str) -> list[dict]:
                     else json.dumps(block.get("content"))
                 events.append({"message": (f"result-{block.get('tool_use_id') or _uuid()}",
                                            "tool", text or "")})
+    if kind == "rate_limit_event":
+        snap = usage_module.parse_claude_rate_limit_event(object, time.time(), "Claude live stream")
+        if snap:
+            events.append({"usage": snap})
     if kind == "result":
         if object.get("is_error") is True:
             errors = object.get("errors")
@@ -255,6 +276,10 @@ def _decode_antigravity(object, kind: str) -> list[dict]:
             text += "\n" + output
         events.append({"message": (f"antigravity-tool-{index}", "tool", text)})
         return events
+    if kind == "rate_limit_event":
+        snap = usage_module.parse_claude_rate_limit_event(object, time.time(), "Claude live stream")
+        if snap:
+            events.append({"usage": snap})
     if kind == "result":
         result = object.get("result")
         if not isinstance(result, dict):
